@@ -121,6 +121,12 @@ main { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: m
 .fita-campo { grid-column: 1 / -1; display: flex; align-items: center; gap: 7px; margin-bottom: 6px; font-size: 12px; color: #b7c6f2; }
 .fita-campo img { width: 26px; height: 26px; border-radius: 5px; object-fit: cover; border: 1px solid #3e4f85; flex: none; }
 .fita-campo b { color: #dfe6ff; font-weight: 600; }
+.troca { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--borda); }
+.troca .tr-n { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--superficie-2); display: grid; place-items: center; font-weight: 700; font-size: 13px; color: var(--ouro-claro); }
+.troca .tr-corpo { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tr-c { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.troca .tr-l { display: flex; align-items: center; gap: 6px; }
+.troca .tr-l > b { flex: none; width: 34px; font-size: 13px; font-weight: 600; }
 .ti { font-style: normal; font-weight: 400; margin-right: 3px; font-size: .95em; line-height: 1; }
 .mini-campo { display: inline-flex; gap: 2px; margin-left: auto; flex: none; }
 .mini-campo i { font-style: normal; width: 15px; height: 19px; border-radius: 3px; border: 1px solid #34416a; font-size: 9px; line-height: 17px; text-align: center; color: #5d6a90; }
@@ -1717,7 +1723,7 @@ async function abrirCamera() {
       <span class="cam-legenda">Aponte o quadro para a barra preta com o nome da carta</span></div>
     <div class="cam-status" id="cam-status">Abrindo a câmera…</div>
     <div class="cam-slots" id="cam-slots"></div>
-    <p class="cam-dica">Passe o cursor do jogo pelas cartas da mão, uma por vez: cada nome lido entra no próximo espaço. Errou? Toque no espaço para tirar. <span style="opacity:.6">(versão 41)</span></p>
+    <p class="cam-dica">Passe o cursor do jogo pelas cartas da mão, uma por vez: cada nome lido entra no próximo espaço. Errou? Toque no espaço para tirar. <span style="opacity:.6">(versão 42)</span></p>
     <label class="cam-foto secundario" id="cam-foto">📷 Ou tirar uma foto da mão<input type="file" accept="image/*" capture="environment" id="cam-arquivo" hidden></label>
     <div class="cam-acoes"><button id="cam-recomecar">Recomeçar</button><button class="principal" id="cam-usar" disabled>Usar estas cartas</button></div>`;
   document.body.append(el);
@@ -2150,6 +2156,66 @@ const campoDrops = () => `<label class="alternar">Cartas que caem por vitória n
 const chaveFarm = (lib) => JSON.stringify(colecao.bau) + "|" + [...lib].sort().join();
 // a conta leva alguns segundos no celular: roda depois de desenhar a tela ("Calculando…") e redesenha quando acaba
 let farmPendente = null;
+// --- Trocas a partir do seu deck atual ---
+// Em vez de montar um deck do zero (há muitos decks quase empatados e cada mudança no baú mudava metade das cartas),
+// parte do deck que você já tem e sugere poucas trocas, uma de cada vez, só quando valem a pena.
+// Meta = a etapa da história marcada: se o deck já dá conta do adversário, só aparecem trocas que ganham bastante.
+const GANHO_MIN = 50;   // força média a mais para uma troca valer a pena (ou o monstro mais forte do deck ficar mais forte)
+let cacheTrocas = null, trocasPendente = null;
+function metaEtapa() {
+  if (hist.atual === null) return null;
+  const e = HISTORIA[hist.atual], perfil = perfilOponente(e.duelista);
+  return { nome: e.duelista.replace(/\s*\(.*\)/, ""), alvo: perfil?.media ?? Math.round(forcaRef(hist.atual) * 0.9), ameaca: perfil ? perfil.ameaca : 0 };
+}
+const chaveTrocas = () => JSON.stringify([colecao.bau, colecao.deck, hist.atual]);
+function trocasProntas(redesenhar) {
+  const k = chaveTrocas();
+  if (cacheTrocas?.k === k) return cacheTrocas.v;
+  if (trocasPendente !== k) {
+    trocasPendente = k;
+    setTimeout(() => { try { cacheTrocas = { k, v: calcularTrocas() }; } finally { trocasPendente = null; redesenhar(); } }, 50);
+  }
+  return null;
+}
+function calcularTrocas() {
+  let deck = { ...colecao.deck };
+  if (somaQtd(deck) !== TAM_DECK) return null;
+  const disp = dispDoBau(), meta = metaEtapa();
+  const mexe = (c) => monstro(c) || c.tipo === "Equipamento";   // magias (Raigeki, campo…) ficam como estão
+  const daConta = (f, mx) => !!meta && f >= meta.alvo && mx >= meta.ameaca;
+  let forca = forcaDeck(deck), max = maxDoDeck(deck);
+  const inicio = { forca, max, ok: daConta(forca, max.atk) }, trocas = [];
+  for (let passo = 0; passo < 12; passo++) {
+    const ok = daConta(forca, max.atk);
+    // conta rápida em 360 mãos para achar as trocas promissoras…
+    const slots = slotsDe(deck), maos = maosSorteadas(slots.length, 360, 1), porSlot = slots.map(() => []);
+    maos.forEach((a, h) => a.forEach((i) => porSlot[i].push(h)));
+    const forcaH = (h) => forcaMao(maos[h].map((j) => slots[j])), val = maos.map((_, h) => forcaH(h));
+    const pool = [...disp].filter(([n, q]) => q > (deck[n] || 0) && mexe(CARTAS.get(n))).map(([n]) => n);
+    const cand = [], vistos = new Set();
+    slots.forEach((a, i) => {
+      if (vistos.has(a) || !mexe(CARTAS.get(a))) return; vistos.add(a);
+      const hs = porSlot[i], base = hs.reduce((t, h) => t + val[h], 0);
+      for (const b of pool) { if (b === a) continue; slots[i] = b; const t = hs.reduce((x, h) => x + forcaH(h), 0); slots[i] = a; cand.push({ a, b, est: (t - base) / maos.length }); }
+    });
+    cand.sort((x, y) => y.est - x.est);
+    // …e confirma as melhores na conta completa (2000 mãos), olhando também o monstro mais forte do deck
+    let melhor = null;
+    for (const c of cand.slice(0, 8)) {
+      const d = { ...deck }; if (--d[c.a] <= 0) delete d[c.a]; d[c.b] = (d[c.b] || 0) + 1;
+      const f = forcaDeck(d), mx = maxDoDeck(d), ganho = f - forca;
+      const vale = ok ? ganho >= GANHO_MIN || (mx.atk > max.atk && ganho >= 0)              // já dá conta: só troca que ganha bastante
+                      : ganho >= 15 || mx.atk > max.atk;   // ainda não: até um ganho pequeno ajuda a chegar lá
+      if (vale && (!melhor || ganho > melhor.ganho || (ganho === melhor.ganho && mx.atk > melhor.max.atk))) melhor = { ...c, d, forca: f, max: mx, ganho };
+    }
+    if (!melhor) break;
+    if (!meta || ok) { if (melhor.ganho < GANHO_MIN && melhor.max.atk <= max.atk) break; }
+    trocas.push({ sai: melhor.a, entra: melhor.b, ganho: melhor.ganho, forca: melhor.forca, max: melhor.max, ok: daConta(melhor.forca, melhor.max.atk) });
+    deck = melhor.d; forca = melhor.forca; max = melhor.max;
+    if (!inicio.ok && trocas[trocas.length - 1].ok) break;   // chegou na meta com o mínimo de trocas
+  }
+  return { meta, inicio, trocas, deck, forca, max };
+}
 function planoPronto(lib, redesenhar) {
   const k = chaveFarm(lib);
   if (cacheFarm.has(k)) return cacheFarm.get(k);
@@ -2309,6 +2375,26 @@ function abasTroca(sug, nDeck) {
       <label class="alternar"><input type="checkbox" id="col-inverter" ${col.inverter ? "checked" : ""}> Inverter</label></div>` : ""}
     <div class="linhas">${ns.map((n) => linhaCol(n, o[n], extra(n))).join("") || `<div class="vazio">${v === "tirar" ? "Nada para tirar." : v === "colocar" ? "Nada para colocar: seu deck já é igual à sugestão." : "Nenhuma."}</div>`}</div>`;
 }
+function htmlTrocas(T) {
+  const nm = (n) => `<span class="tr-c">${mini(n, "m30")}<span>${ic(CARTAS.get(n))}${esc(CARTAS.get(n).nome)} <small class="num">${monstro(CARTAS.get(n)) ? CARTAS.get(n).atk : ""}</small></span></span>`;
+  const { meta, inicio, trocas } = T, fim = trocas[trocas.length - 1];
+  const chega = !inicio.ok && fim?.ok, nmMeta = meta ? esc(meta.nome) : "";
+  let titulo, expl;
+  if (!meta) { titulo = "Trocas que valem a pena"; expl = `Marque a sua etapa na aba História (“Estou aqui”) para eu saber quanto o deck precisa. Por enquanto só mostro trocas que deixam a mão bem mais forte (+${GANHO_MIN} ou mais).`; }
+  else if (inicio.ok) { titulo = `🟢 Seu deck já dá conta de ${nmMeta}`; expl = trocas.length ? `Não precisa mexer. Se quiser, estas trocas deixam o deck bem mais forte (+${GANHO_MIN} ou mais cada uma):` : "Nenhuma troca com o seu baú vale a pena agora. Pode jogar com ele."; }
+  else if (chega) { titulo = `🔴 Seu deck ainda não dá conta de ${nmMeta}`; expl = `Com ${trocas.length === 1 ? "esta troca" : `estas ${trocas.length} trocas`}, passa a dar conta:`; }
+  else { titulo = `🔴 Seu deck ainda não dá conta de ${nmMeta}`; expl = trocas.length ? "Nem trocando com as cartas do baú chega lá: precisa farmar (veja a aba Farm). Estas trocas já ajudam:" : "Nenhuma carta do baú melhora o deck: precisa farmar (veja a aba Farm)."; }
+  return `<div class="bloco"><span class="rot">Trocas no seu deck</span>
+    <h3 style="margin:2px 0 0">${titulo}</h3>
+    ${meta ? `<p class="suave" style="margin:0;font-size:12.5px">Para dar conta: mão média de pelo menos <b>${meta.alvo}</b> e um monstro de <b>${meta.ameaca}</b> ou mais. Seu deck agora: mão média <b>${inicio.forca}</b>, monstro mais forte <b>${inicio.max.atk}</b> (${esc(nomeFusao(inicio.max))}).</p>`
+      : `<p class="suave" style="margin:0;font-size:12.5px">Seu deck agora: mão média <b>${inicio.forca}</b>, monstro mais forte <b>${inicio.max.atk}</b>.</p>`}
+    <p style="margin:4px 0 0">${expl}</p>
+    ${trocas.map((t, i) => `<div class="troca"><span class="tr-n">${i + 1}</span><div class="tr-corpo">
+        <div class="tr-l"><b class="bloq">Tira</b>${nm(t.sai)}</div><div class="tr-l"><b class="lib">Põe</b>${nm(t.entra)}</div>
+        <div class="suave" style="font-size:12.5px">Mão média ${t.forca} <span class="lib">(${t.ganho >= 0 ? "+" : ""}${t.ganho})</span>${t.max.atk > (i ? trocas[i - 1].max.atk : inicio.max.atk) ? ` · monstro mais forte passa a ${t.max.atk}` : ""}${!inicio.ok && t.ok ? " · 🟢 aqui já dá conta" : ""}</div></div></div>`).join("")}
+    ${trocas.length ? `<button class="btn ouro" id="col-aplicar-trocas" style="align-self:flex-start">✔ Fiz ${trocas.length === 1 ? "esta troca" : "estas trocas"} no jogo</button>
+      <p class="suave" style="margin:0;font-size:12.5px">A carta que entra às vezes tem ATK menor: ela vale pelas fusões que faz com o resto do deck. Fez só algumas trocas? Ajuste na aba Meu deck com − e +.</p>` : ""}</div>`;
+}
 function linhaCol(n, q, extra = "") {
   const c = CARTAS.get(n), noDeck = colecao.deck[n] || 0;
   return `<div class="linha com-img col-linha"><span class="th">${mini(n, "m44")}<span class="qtd-selo num">${q}x</span></span>
@@ -2356,7 +2442,15 @@ function desenharColecao() {
       const k = Math.min(col.sug, sugs.length - 1), s = sugs[k], r = s.resumo;
       const lista = Object.keys(s.deck).map(Number).sort((a, b) => { const x = CARTAS.get(a), y = CARTAS.get(b); return monstro(y) - monstro(x) || y.atk - x.atk; });
       const cmp = (a, b) => b == null ? "" : a > b ? ` <span class="lib">(+${a - b})</span>` : a < b ? ` <span class="bloq">(${a - b})</span>` : "";
-      corpo = `
+      const temDeck = nDeck === TAM_DECK, T = temDeck ? trocasProntas(() => { if (col.sub === "sug") desenharColecao(); }) : null;
+      const blocoTrocas = !temDeck
+        ? `<div class="bloco"><span class="rot">Trocas no seu deck</span><p class="suave" style="margin:0">Seu deck no app tem ${nDeck} de ${TAM_DECK} cartas. Leia o deck pela câmera (tela CHEST) para eu sugerir poucas trocas a partir dele. Enquanto isso, veja abaixo o deck ideal montado do zero.</p></div>`
+        : !T ? `<div class="bloco"><span class="rot">Trocas no seu deck</span><p class="suave" style="margin:0">Calculando as trocas…</p></div>` : htmlTrocas(T);
+      const verIdeal = !temDeck || col.verIdeal;
+      corpo = blocoTrocas + (verIdeal ? "" : `<button class="btn" id="col-ver-ideal" style="align-self:flex-start">Ver o deck ideal montado do zero</button>`);
+      if (verIdeal) corpo += `
+        ${temDeck ? `<div class="secao-topo" style="margin-top:6px"><h2>Deck ideal do zero</h2><button class="btn-icone" id="col-ver-ideal">Esconder</button></div>
+          <p class="suave" style="margin:0">Montado só com as cartas do baú, sem olhar o seu deck atual. Costuma trocar muitas cartas para ganhar pouco; use se quiser refazer o deck inteiro.</p>` : ""}
         ${sugs.length > 1 ? `<div class="seletor" role="group" aria-label="Sugestão">${sugs.map((x, j) => `<button data-col-sug="${j}" aria-pressed="${j === k}">${esc(x.nome)}</button>`).join("")}</div>` : ""}
         <div class="bloco"><span class="rot">Sugestão: ${esc(s.nome)}</span><p>${esc(s.desc)}</p>
           ${s.forca ? `<p><b>Força da mão: ${s.forca}</b>${atual && nDeck >= TAM_DECK ? cmp(s.forca, forcaAtual()) + ` (seu deck atual: ${forcaAtual()})` : ""}<br><span class="suave">= ATK médio do monstro mais forte que dá para jogar na mão inicial (com fusões e equipamentos), em 2000 mãos sorteadas.</span></p>` : ""}
@@ -2914,7 +3008,7 @@ async function abrirLeitorBau(modo = "tudo") {
       <input id="lb-topo" type="number" inputmode="numeric" min="0" max="9999" placeholder="?" style="width:84px;font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--borda);background:var(--superficie-2);color:var(--texto)"></label>
       <div id="lb-tot" style="font-size:14px"></div><div id="lb-ultimas" class="suave">—</div></div>
     ${modo === "novas" ? `<p class="cam-dica">No jogo, abra o baú (CHEST) e ordene pelas <b>novas</b> (elas ficam no começo, com "New!"). Confira o número do CHEST acima (corrija se estiver errado) e desça a lista devagar até eu avisar que achei todas. Depois toque em <b>Revisar</b>.</p>` : ""}
-    <p class="cam-dica" ${modo === "novas" ? 'style="display:none"' : ""}>No jogo, abra o baú (CHEST) e vá descendo a lista do começo ao fim, sem pressa. Não precisa mirar: deixe a TV inteira aparecendo. No fim da lista, espere uns segundos parado. Depois toque em <b>Revisar</b> para conferir. <span style="opacity:.6">(versão 41)</span></p>
+    <p class="cam-dica" ${modo === "novas" ? 'style="display:none"' : ""}>No jogo, abra o baú (CHEST) e vá descendo a lista do começo ao fim, sem pressa. Não precisa mirar: deixe a TV inteira aparecendo. No fim da lista, espere uns segundos parado. Depois toque em <b>Revisar</b> para conferir. <span style="opacity:.6">(versão 42)</span></p>
     <div class="cam-acoes"><button id="lb-recomecar">Recomeçar</button><button class="principal" id="lb-revisar" disabled>Revisar e salvar</button></div>`;
   document.body.append(el);
   document.body.classList.add("sem-rolagem");
@@ -3130,6 +3224,11 @@ document.addEventListener("click", (e) => {
   else if (t.dataset.colAdd) { mudarQtd(col.sub === "deck" ? "deck" : "fora", +t.dataset.colAdd, 1); col.busca = ""; desenharColecao(); avisar(`${CARTAS.get(+t.dataset.colAdd).nome} adicionada.`); }
   else if (t.id === "col-camera") abrirLeitorBau("tudo");
   else if (t.id === "col-novas") abrirLeitorBau("novas");
+  else if (t.id === "col-ver-ideal") { col.verIdeal = !col.verIdeal; desenharColecao(); }
+  else if (t.id === "col-aplicar-trocas") {
+    const T = cacheTrocas?.k === chaveTrocas() ? cacheTrocas.v : null; if (!T) return;
+    colecao.deck = { ...T.deck }; salvarCol(); desenharColecao(); avisar(`Deck atualizado com ${T.trocas.length} troca(s).`);
+  }
   else if (t.id === "col-usar-sug") {
     const sg = sugerirDecks(), s = sg[Math.min(col.sug, sg.length - 1)];
     abrirFolha(`<h3>Usar a sugestão “${esc(s.nome)}” como seu deck?</h3><div class="sub">Seu deck salvo no app (${somaQtd(colecao.deck)} cartas) será trocado. No jogo, você monta o deck do mesmo jeito na tela de deck.</div>

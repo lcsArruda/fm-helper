@@ -1611,7 +1611,11 @@ function cursorAoVivo(fonte, m) {
   g.clearRect(0, 0, W, H); g.drawImage(fonte, sx, sy, sw, sh, 0, 0, W, H);
   // a barra do nome tem ~45% da altura da mira
   const P = acharPaineis(g, W, H, 0.5 * m.h * W / sw);
-  if (!P || P.cartas.length !== 5) return -1;
+  if (!P) return { cur: -1, barra: null };
+  // retângulo só da barra do nome, na foto original (ler só ela é muito mais rápido que ler a mira inteira)
+  const k = sw / W, xa = P.cartas.length >= 3 ? P.cartas[0][0] : 0, xb = P.cartas.length >= 3 ? P.cartas[P.cartas.length - 1][1] : W;
+  const barra = P.barra.hb >= 8 ? { x: sx + xa * k, y: sy + P.barra.y0 * k, w: (xb - xa) * k, h: P.barra.hb * k } : null;
+  if (P.cartas.length !== 5) return { cur: -1, barra };
   // setinha vermelha: no vão à esquerda da carta escolhida, na altura do ATK/DEF
   const conta = P.cartas.map(([a, b]) => {
     const w = b - a, xa = Math.max(0, Math.round(a - 0.3 * w)), xb = Math.round(a + 0.25 * w), ya = Math.round(P.p0), yb = P.barra.y0;
@@ -1620,24 +1624,31 @@ function cursorAoVivo(fonte, m) {
     return n;
   });
   const ord = [...conta].sort((p, q) => q - p);
-  return ord[0] >= 6 && ord[0] > 3 * ord[1] ? conta.indexOf(ord[0]) : -1;
+  return { cur: ord[0] >= 6 && ord[0] > 3 * ord[1] ? conta.indexOf(ord[0]) : -1, barra };
 }
+// Ao vivo: até 2 leitores trabalhando ao mesmo tempo (como na lista do baú)
 async function ciclo() {
   if (!CAM.aberta || CAM.foto) return;
-  const m = areaDaMira();
-  if (m && !CAM.ocupadoNome) {
-    CAM.ocupadoNome = true;
-    lerNomeAoVivo(m).catch(() => {}).finally(() => { CAM.ocupadoNome = false; });
+  const ws = await leitoresBau().catch(() => []), livre = ws.find((w) => w.livre);
+  const m = livre && areaDaMira();
+  if (m) {
+    livre.livre = false;
+    lerNomeAoVivo(m, livre).catch(() => {}).finally(() => { livre.livre = true; });
   }
-  setTimeout(ciclo, 150);
+  setTimeout(ciclo, 60);
 }
 
 // Ao vivo: lê o nome na barra preta. Cada carta nova (lida 2 vezes seguidas) vai para o próximo espaço.
-async function lerNomeAoVivo(m) {
-  const canvas = prepararRecorte(m.fonte, m.x, m.y, m.w, m.h);
-  let cur = -1; try { cur = cursorAoVivo(m.fonte, m); } catch (e) {}   // espaço do cursor, no mesmo instante do recorte
+async function lerNomeAoVivo(m, leitor = null) {
+  let cur = -1, barra = null; try { ({ cur, barra } = cursorAoVivo(m.fonte, m)); } catch (e) {}   // espaço do cursor e a barra do nome, no mesmo instante
   if (cur >= 0) CAM.viuCursor = true;
-  const texto = await lerTexto(canvas, "6"), linhas = texto.split(/\n+/), deck = cartasDoDeck();
+  // achou a barra do nome: lê só ela, em tamanho pequeno (bem mais rápido); senão, a mira inteira como antes
+  let canvas = barra ? prepararRecorte(m.fonte, barra.x, barra.y, barra.w, barra.h, 70) : prepararRecorte(m.fonte, m.x, m.y, m.w, m.h);
+  if (leitor) {   // cada leitor com a sua imagem (dois leem ao mesmo tempo)
+    const c = (leitor.cvNome ||= document.createElement("canvas")); c.width = canvas.width; c.height = canvas.height;
+    c.getContext("2d").drawImage(canvas, 0, 0); canvas = c;
+  }
+  const texto = await (leitor ? leitor.ler(canvas, "6") : lerTexto(canvas, "6")), linhas = texto.split(/\n+/), deck = cartasDoDeck();
   const procurar = (lista) => { let m = null; for (const l of linhas) { const a = acharCarta(l, lista); if (a && (!m || a.d < m.d)) m = a; } return m; };
   // primeiro entre as cartas do deck: nome bem lido de uma carta do deck já vale na 1ª leitura
   let melhor = deck ? procurar(deck) : null;
@@ -1735,7 +1746,7 @@ async function abrirCamera() {
       <span class="cam-legenda">Aponte o quadro para a barra preta com o nome da carta</span></div>
     <div class="cam-status" id="cam-status">Abrindo a câmera…</div>
     <div class="cam-slots" id="cam-slots"></div>
-    <p class="cam-dica">Passe o cursor do jogo pelas cartas da mão, uma por vez: cada nome lido entra no próximo espaço. Errou? Toque no espaço para tirar. <span style="opacity:.6">(versão 44)</span></p>
+    <p class="cam-dica">Passe o cursor do jogo pelas cartas da mão, uma por vez: cada nome lido entra no próximo espaço. Errou? Toque no espaço para tirar. <span style="opacity:.6">(versão 45)</span></p>
     <label class="cam-foto secundario" id="cam-foto">📷 Ou tirar uma foto da mão<input type="file" accept="image/*" capture="environment" id="cam-arquivo" hidden></label>
     <div class="cam-acoes"><button id="cam-recomecar">Recomeçar</button><button class="principal" id="cam-usar" disabled>Usar estas cartas</button></div>`;
   document.body.append(el);
@@ -1747,7 +1758,7 @@ async function abrirCamera() {
   ficaram.forEach((n, k) => Object.assign(CAM.slots[k], { fixa: n, pelaBarra: false, mantida: true }));
   CAM.mantidas = ficaram.length;
   desenharSlots();
-  const prontos = carregarLeitor();
+  const prontos = leitoresBau();   // 2 leitores (no celular com 4+ núcleos): lê o dobro de vezes por segundo
   prontos.catch(() => camStatus("Não consegui baixar o leitor de texto. Confira a internet e abra de novo.", "erro"));
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("sem câmera");
@@ -3020,7 +3031,7 @@ async function abrirLeitorBau(modo = "tudo") {
       <input id="lb-topo" type="number" inputmode="numeric" min="0" max="9999" placeholder="?" style="width:84px;font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--borda);background:var(--superficie-2);color:var(--texto)"></label>
       <div id="lb-tot" style="font-size:14px"></div><div id="lb-ultimas" class="suave">—</div></div>
     ${modo === "novas" ? `<p class="cam-dica">No jogo, abra o baú (CHEST) e ordene pelas <b>novas</b> (elas ficam no começo, com "New!"). Confira o número do CHEST acima (corrija se estiver errado) e desça a lista devagar até eu avisar que achei todas. Depois toque em <b>Revisar</b>.</p>` : ""}
-    <p class="cam-dica" ${modo === "novas" ? 'style="display:none"' : ""}>No jogo, abra o baú (CHEST) e vá descendo a lista do começo ao fim, sem pressa. Não precisa mirar: deixe a TV inteira aparecendo. No fim da lista, espere uns segundos parado. Depois toque em <b>Revisar</b> para conferir. <span style="opacity:.6">(versão 44)</span></p>
+    <p class="cam-dica" ${modo === "novas" ? 'style="display:none"' : ""}>No jogo, abra o baú (CHEST) e vá descendo a lista do começo ao fim, sem pressa. Não precisa mirar: deixe a TV inteira aparecendo. No fim da lista, espere uns segundos parado. Depois toque em <b>Revisar</b> para conferir. <span style="opacity:.6">(versão 45)</span></p>
     <div class="cam-acoes"><button id="lb-recomecar">Recomeçar</button><button class="principal" id="lb-revisar" disabled>Revisar e salvar</button></div>`;
   document.body.append(el);
   document.body.classList.add("sem-rolagem");

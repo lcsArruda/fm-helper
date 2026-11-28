@@ -137,6 +137,8 @@ main { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: m
 .folha .espacos button.esp b { font-size: 22px; color: var(--ouro-claro); }
 .folha .espacos button.esp span { color: var(--apagado); font-weight: 500; }
 .folha .espacos button.esp.ocup { opacity: .45; }
+.folha .espacos button.esp[aria-pressed="true"] { background: var(--ouro); border-color: var(--ouro); }
+.folha .espacos button.esp[aria-pressed="true"] b, .folha .espacos button.esp[aria-pressed="true"] span { color: #1a1306; }
 .res .caminho em.no-campo { color: #9fb6f0; font-weight: 600; }
 .legenda { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--suave); margin: -2px 0 2px; }
 .mini { display: block; object-fit: cover; flex: none; border-radius: 6px; background: var(--superficie-2); }
@@ -640,17 +642,25 @@ function escolherEspaco(c, pronto) {   // pergunta em qual espaço do campo o mo
   const livres = estado.campo.map((m, i) => (m ? -1 : i)).filter((i) => i >= 0);
   if (!livres.length) return avisar("Seu campo já tem 5 monstros. Toque no que saiu do campo primeiro.");
   if (livres.length === 1) return pronto(livres[0]);
-  let botoes = "";
-  const acoes = { fechar() {} };
+  // já vem marcado o espaço vazio mais à esquerda: é só tocar em OK (ou marcar outro antes)
+  let sel = livres[0], botoes = "";
   for (let i = 0; i < TAM_CAMPO; i++) {
     const m = estado.campo[i];
     if (m) botoes += `<button class="esp ocup" disabled>${mini(m.n, "m30")}<span>${i + 1}</span></button>`;
-    else { botoes += `<button class="esp" data-acao="e${i}"><b>${i + 1}</b><span>livre</span></button>`; acoes["e" + i] = () => pronto(i); }
+    else botoes += `<button class="esp" data-esp="${i}" aria-pressed="${i === sel}"><b>${i + 1}</b><span>${i === sel ? "aqui" : "livre"}</span></button>`;
   }
   abrirFolha(`<div class="cab-folha">${mini(c.n, "m30")}<div><h3>Em qual espaço do campo?</h3>
     <div class="sub" style="margin:0">${ic(c)}${esc(c.nome)} · conte da esquerda para a direita, como no jogo</div></div></div>
     <div class="espacos">${botoes}</div>
-    <button data-acao="fechar">Cancelar</button>`, acoes);
+    <button class="principal" data-acao="ok" id="esp-ok">OK · espaço ${sel + 1}</button>
+    <button data-acao="fechar">Cancelar</button>`, { ok() { pronto(sel); }, fechar() {} });
+  const folha = $(".folha");
+  folha.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-esp]"); if (!b) return;
+    sel = +b.dataset.esp;
+    folha.querySelectorAll("[data-esp]").forEach((x) => { const on = +x.dataset.esp === sel; x.setAttribute("aria-pressed", on); x.querySelector("span").textContent = on ? "aqui" : "livre"; });
+    $("#esp-ok").textContent = `OK · espaço ${sel + 1}`;
+  });
 }
 
 function cartaoResultado(s, i) {
@@ -1725,7 +1735,7 @@ async function abrirCamera() {
       <span class="cam-legenda">Aponte o quadro para a barra preta com o nome da carta</span></div>
     <div class="cam-status" id="cam-status">Abrindo a câmera…</div>
     <div class="cam-slots" id="cam-slots"></div>
-    <p class="cam-dica">Passe o cursor do jogo pelas cartas da mão, uma por vez: cada nome lido entra no próximo espaço. Errou? Toque no espaço para tirar. <span style="opacity:.6">(versão 43)</span></p>
+    <p class="cam-dica">Passe o cursor do jogo pelas cartas da mão, uma por vez: cada nome lido entra no próximo espaço. Errou? Toque no espaço para tirar. <span style="opacity:.6">(versão 44)</span></p>
     <label class="cam-foto secundario" id="cam-foto">📷 Ou tirar uma foto da mão<input type="file" accept="image/*" capture="environment" id="cam-arquivo" hidden></label>
     <div class="cam-acoes"><button id="cam-recomecar">Recomeçar</button><button class="principal" id="cam-usar" disabled>Usar estas cartas</button></div>`;
   document.body.append(el);
@@ -3010,7 +3020,7 @@ async function abrirLeitorBau(modo = "tudo") {
       <input id="lb-topo" type="number" inputmode="numeric" min="0" max="9999" placeholder="?" style="width:84px;font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--borda);background:var(--superficie-2);color:var(--texto)"></label>
       <div id="lb-tot" style="font-size:14px"></div><div id="lb-ultimas" class="suave">—</div></div>
     ${modo === "novas" ? `<p class="cam-dica">No jogo, abra o baú (CHEST) e ordene pelas <b>novas</b> (elas ficam no começo, com "New!"). Confira o número do CHEST acima (corrija se estiver errado) e desça a lista devagar até eu avisar que achei todas. Depois toque em <b>Revisar</b>.</p>` : ""}
-    <p class="cam-dica" ${modo === "novas" ? 'style="display:none"' : ""}>No jogo, abra o baú (CHEST) e vá descendo a lista do começo ao fim, sem pressa. Não precisa mirar: deixe a TV inteira aparecendo. No fim da lista, espere uns segundos parado. Depois toque em <b>Revisar</b> para conferir. <span style="opacity:.6">(versão 43)</span></p>
+    <p class="cam-dica" ${modo === "novas" ? 'style="display:none"' : ""}>No jogo, abra o baú (CHEST) e vá descendo a lista do começo ao fim, sem pressa. Não precisa mirar: deixe a TV inteira aparecendo. No fim da lista, espere uns segundos parado. Depois toque em <b>Revisar</b> para conferir. <span style="opacity:.6">(versão 44)</span></p>
     <div class="cam-acoes"><button id="lb-recomecar">Recomeçar</button><button class="principal" id="lb-revisar" disabled>Revisar e salvar</button></div>`;
   document.body.append(el);
   document.body.classList.add("sem-rolagem");

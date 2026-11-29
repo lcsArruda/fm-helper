@@ -777,7 +777,7 @@ function desenharHistoria() {
       <p><b>${SIT[si.s][0]} ${SIT[si.s][1]}</b></p>
       <p class="suave">Força da mão: seu deck atual <b>${si.atual || "—"}</b>${si.atual ? "" : " (deck não lido)"} · melhor deck com o seu baú <b>${si.bau}</b> · ${si.op !== null ? `adversário (${esc(e.duelista)}) <b>${si.op}</b>` : `referência da etapa <b>${si.ref}</b> (bom a partir de ${si.alvo})`}.</p>
       <p class="suave" style="font-size:12.5px">${si.s === "ok" ? "Sua mão costuma ser mais forte que a dele."
-        : si.s === "bau" ? "Você já tem as cartas: abra Minhas cartas → Melhores decks e monte o deck sugerido."
+        : si.s === "bau" ? "Você já tem as cartas: abra Minhas cartas → Melhor troca."
         : `Nem o melhor deck com o seu baú chega lá. Veja a aba <b>Para farmar</b> (ou a aba Farm).`}
         ${si.op !== null ? "A força do adversário vem do deck dele no jogo (as cartas que ele pode ter e a chance de cada uma), medida do mesmo jeito que a sua: o monstro mais forte que dá para pôr em campo com a mão inicial, contando fusões." : "Não achei o deck deste adversário: a régua é o deck ideal com as cartas que dá para farmar até esta etapa."}
         É uma comparação média: a sorte da mão ainda conta, e magias e armadilhas ficam de fora.</p>
@@ -1746,7 +1746,7 @@ async function abrirCamera() {
       <span class="cam-legenda">Aponte o quadro para a barra preta com o nome da carta</span></div>
     <div class="cam-status" id="cam-status">Abrindo a câmera…</div>
     <div class="cam-slots" id="cam-slots"></div>
-    <p class="cam-dica">Passe o cursor do jogo pelas cartas da mão, uma por vez: cada nome lido entra no próximo espaço. Errou? Toque no espaço para tirar. <span style="opacity:.6">(versão 45)</span></p>
+    <p class="cam-dica">Passe o cursor do jogo pelas cartas da mão, uma por vez: cada nome lido entra no próximo espaço. Errou? Toque no espaço para tirar. <span style="opacity:.6">(versão 46)</span></p>
     <label class="cam-foto secundario" id="cam-foto">📷 Ou tirar uma foto da mão<input type="file" accept="image/*" capture="environment" id="cam-arquivo" hidden></label>
     <div class="cam-acoes"><button id="cam-recomecar">Recomeçar</button><button class="principal" id="cam-usar" disabled>Usar estas cartas</button></div>`;
   document.body.append(el);
@@ -2033,6 +2033,25 @@ function forcaMao(ns) {   // ns: números das 5 cartas
   for (let i = 0; i < L; i++) { ver(ms[i]); seguir(ms[i], 1 << i); }
   return best;
 }
+// Para escolher cartas: o que vale é pôr o monstro mais forte gastando POUCAS cartas.
+// Cada carta a mais (material de fusão ou equipamento) tira 100 pontos: 2800 direto > 2800 com 2 cartas > 2800 com 3.
+const CUSTO_CARTA = 100;
+function valorMao(ns) {
+  const { RES, ATK, EB, MON, EQOK } = tabelasForca(), ms = [], es = [];
+  for (const n of ns) { if (MON[n]) ms.push(n); else if (EB[n] > CUSTO_CARTA && EQOK[n]) es.push(n); }
+  let best = 0;
+  const ver = (c, k) => { let v = ATK[c] - CUSTO_CARTA * (k - 1); for (const e of es) if (EQOK[e][c]) v += EB[e] - CUSTO_CARTA; if (v > best) best = v; };
+  const L = ms.length;
+  const seguir = (at, us, k) => { for (let i = 0; i < L; i++) if (!(us & (1 << i))) { const r = RES[at * 1024 + ms[i]]; if (!r) continue; ver(r, k + 1); seguir(r, us | (1 << i), k + 1); } };
+  for (let i = 0; i < L; i++) { ver(ms[i], 1); seguir(ms[i], 1 << i, 1); }
+  return best;
+}
+function valorDeck(deck) {
+  const slots = slotsDe(deck); if (slots.length < 5) return 0;
+  let t = 0; const maos = maosSorteadas(slots.length, 2000, 7);
+  for (const m of maos) t += valorMao(m.map((i) => slots[i]));
+  return t / maos.length;
+}
 // sorteio sempre igual (mesma semente): a mesma coleção dá sempre a mesma sugestão
 function sorteador(seed) { let s = seed; return () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff; }
 function maosSorteadas(nSlots, N, seed) {
@@ -2054,7 +2073,7 @@ function otimizarDeck(base, disp, fixos) {
   const slots = slotsDe(base), maos = maosSorteadas(slots.length, 360, 1), porSlot = slots.map(() => []);
   const fixo = slots.map(() => false); { const f = { ...fixos }; slots.forEach((n, i) => { if (f[n] > 0) { fixo[i] = true; f[n]--; } }); }
   maos.forEach((a, h) => a.forEach((i) => porSlot[i].push(h)));
-  const forca = (h) => forcaMao(maos[h].map((j) => slots[j]));
+  const forca = (h) => valorMao(maos[h].map((j) => slots[j]));
   const val = maos.map((_, h) => forca(h)), cont = {};
   slots.forEach((n) => cont[n] = (cont[n] || 0) + 1);
   const pool = [...disp.keys()].map((n) => CARTAS.get(n)).filter((c) => monstro(c) || c.tipo === "Equipamento");
@@ -2157,9 +2176,10 @@ function melhorDeck(disp, dispEss = disp, soFusoes = false) {
     if (somaQtd(p) < TAM_DECK) continue;
     // magias (Raigeki, campo…) ficam: o teste só mede monstros e equipamentos
     const fixos = {}; for (const [n, q] of Object.entries(p)) { const c = CARTAS.get(+n); if (!monstro(c) && c.tipo !== "Equipamento") fixos[n] = q; }
-    const o = otimizarDeck(p, disp, fixos), f = forcaDeck(o);
+    const o = otimizarDeck(p, disp, fixos), f = valorDeck(o);
     if (f > melhorF) { melhorF = f; deck = o; }
   }
+  melhorF = forcaDeck(deck);
   return [{ nome: "Melhor deck", desc: "Testei o deck em centenas de mãos sorteadas e fui trocando carta por carta até a mão ficar o mais forte possível (contando fusões de 2 a 5 cartas e equipamentos).",
     deck, resumo: resumoDeck(deck), forca: melhorF }];
 }
@@ -2183,12 +2203,18 @@ let farmPendente = null;
 // Em vez de montar um deck do zero (há muitos decks quase empatados e cada mudança no baú mudava metade das cartas),
 // parte do deck que você já tem e sugere poucas trocas, uma de cada vez, só quando valem a pena.
 // Meta = a etapa da história marcada: se o deck já dá conta do adversário, só aparecem trocas que ganham bastante.
-const GANHO_MIN = 50;   // força média a mais para uma troca valer a pena (ou o monstro mais forte do deck ficar mais forte)
+const GANHO_MIN = 50;   // quando o deck já vence todos: só troca que ganha bastante
+const GANHO_ALVO = 15;  // quando falta força contra um adversário: até um ganho pequeno ajuda
 let cacheTrocas = null, trocasPendente = null;
-function metaEtapa() {
-  if (hist.atual === null) return null;
-  const e = HISTORIA[hist.atual], perfil = perfilOponente(e.duelista);
-  return { nome: e.duelista.replace(/\s*\(.*\)/, ""), alvo: perfil?.media ?? Math.round(forcaRef(hist.atual) * 0.9), ameaca: perfil ? perfil.ameaca : 0 };
+// Alvo das trocas = o primeiro adversário, da sua etapa para a frente, que o deck atual NÃO dá conta.
+function alvoTrocas(forca, maxAtk) {
+  const ini = hist.atual ?? 0;
+  for (let i = ini; i < HISTORIA.length; i++) {
+    const e = HISTORIA[i], perfil = perfilOponente(e.duelista);
+    const alvo = perfil?.media ?? Math.round(forcaRef(i) * 0.9), ameaca = perfil ? perfil.ameaca : 0;
+    if (forca < alvo || maxAtk < ameaca) return { i, ini, vence: i - ini, nome: e.duelista, ordem: e.ordem, alvo, ameaca };
+  }
+  return null;
 }
 const chaveTrocas = () => JSON.stringify([colecao.bau, colecao.deck, hist.atual]);
 function trocasProntas(redesenhar) {
@@ -2200,44 +2226,104 @@ function trocasProntas(redesenhar) {
   }
   return null;
 }
+function aplicarTroca(deck, saem, entram) {
+  const d = { ...deck };
+  for (const n of saem) if (--d[n] <= 0) delete d[n];
+  for (const n of entram) d[n] = (d[n] || 0) + 1;
+  return d;
+}
+// Candidatas a troca, numa conta rápida (360 mãos): uma carta por uma, e também duas de uma vez
+// quando as duas que entram se fundem entre si (sozinha nenhuma ajudaria).
+function candidatasTroca(deck, disp, forca, maxAtk) {
+  const mexe = (c) => monstro(c) || c.tipo === "Equipamento";   // magias (Raigeki, campo…) ficam como estão
+  const slots = slotsDe(deck), maos = maosSorteadas(slots.length, 360, 1), porSlot = slots.map(() => []);
+  maos.forEach((a, h) => a.forEach((i) => porSlot[i].push(h)));
+  const vh = (h) => valorMao(maos[h].map((j) => slots[j])), val = maos.map((_, h) => vh(h)), baseT = val.reduce((a, b) => a + b, 0);
+  const pool = [...disp].filter(([n, q]) => q > (deck[n] || 0) && mexe(CARTAS.get(n))).map(([n]) => n);
+  const primeiro = new Map(); slots.forEach((n, i) => { if (!primeiro.has(n) && mexe(CARTAS.get(n))) primeiro.set(n, i); });
+  const simples = [];
+  for (const [a, i] of primeiro) {
+    const hs = porSlot[i], base = hs.reduce((t, h) => t + val[h], 0);
+    for (const b of pool) { if (b === a) continue; slots[i] = b; const t = hs.reduce((x, h) => x + vh(h), 0); slots[i] = a; simples.push({ saem: [a], entram: [b], est: (t - base) / maos.length }); }
+  }
+  simples.sort((x, y) => y.est - x.est);
+  // duplas: pares do baú que viram um monstro forte; saem duas das cartas que menos fazem falta
+  const { RES, ATK, MON } = tabelasForca(), duplas = [];
+  const ms = pool.filter((n) => MON[n]);
+  for (let i = 0; i < ms.length; i++) for (let j = i; j < ms.length; j++) {
+    const a = ms[i], b = ms[j], r = RES[a * 1024 + b];
+    if (a === b && disp.get(a) - (deck[a] || 0) < 2) continue;
+    if (r && ATK[r] > Math.max(forca, ATK[a], ATK[b])) duplas.push([a, b, ATK[r]]);
+  }
+  duplas.sort((x, y) => y[2] - x[2]);
+  const falta = [...primeiro].map(([n, i]) => { slots[i] = 0; const t = porSlot[i].reduce((x, h) => x + vh(h) - val[h], 0); slots[i] = n; return [-t, n]; }).sort((x, y) => x[0] - y[0]);
+  const saidas = [];
+  for (const [, n] of falta.slice(0, 5)) { for (let q = 0; q < Math.min(2, deck[n]); q++) saidas.push(n); }
+  const pares = [], visto = new Set();
+  for (let i = 0; i < saidas.length; i++) for (let j = i + 1; j < saidas.length; j++) { const k = saidas[i] + ":" + saidas[j]; if (!visto.has(k)) { visto.add(k); pares.push([saidas[i], saidas[j]]); } }
+  const dup = [];
+  for (const [a, b] of duplas.slice(0, 12)) for (const saem of pares) {
+    if (saem.includes(a) || saem.includes(b)) continue;
+    const s2 = slotsDe(aplicarTroca(deck, saem, [a, b]));
+    let t = 0; for (const m of maos) t += valorMao(m.map((i) => s2[i]));
+    dup.push({ saem, entram: [a, b], est: (t - baseT) / maos.length / 2 });   // ganho por carta trocada
+  }
+  dup.sort((x, y) => y.est - x.est);
+  const mantem = (c) => maxDoDeck(aplicarTroca(deck, c.saem, c.entram)).atk >= maxAtk;
+  const melhores = (l, k) => { const out = []; for (const c of l) { if (out.length >= k || c.est <= 0) break; if (mantem(c)) out.push(c); } return out; };
+  return [...melhores(simples, 8), ...melhores(dup, 3)];
+}
+// O que a carta que entra passa a permitir no deck novo (para explicar a troca)
+function motivoTroca(deck, entram) {
+  const nm = (n) => CARTAS.get(n).nome, { RES, ATK, EB, MON, EQOK } = tabelasForca();
+  const ns = Object.keys(deck).map(Number), ms = ns.filter((n) => MON[n]);
+  const eq = entram.find((n) => EB[n] && EQOK[n]);
+  if (eq) { const serve = ms.filter((m) => EQOK[eq][m]).reduce((t, m) => t + deck[m], 0); return `${nm(eq)} dá +${EB[eq]} em ${serve} monstro(s) do seu deck.`; }
+  let best = null;
+  const ver = (v, atk, cartas, r) => { if (!best || v > best.v) best = { v, atk, cartas, r }; };
+  const tem = (lista) => { const q = {}; for (const n of lista) q[n] = (q[n] || 0) + 1; return Object.entries(q).every(([n, k]) => deck[n] >= k); };
+  for (const b of entram) {
+    if (!MON[b]) continue;
+    ver(ATK[b], ATK[b], [b], b);
+    for (const x of ms) {
+      const r = RES[b * 1024 + x]; if (!r || !tem([b, x])) continue;
+      ver(ATK[r] - CUSTO_CARTA, ATK[r], [b, x], r);
+      for (const y of ms) { const r2 = RES[r * 1024 + y]; if (r2 && tem([b, x, y])) ver(ATK[r2] - 2 * CUSTO_CARTA, ATK[r2], [b, x, y], r2); }
+    }
+  }
+  if (!best) return "";
+  if (best.cartas.length === 1) return `${nm(best.r)} (${best.atk}) entra direto da mão, sem fusão.`;
+  if (best.cartas.length === 3) return `Ajuda a fazer ${nm(best.r)} (${best.atk}) com 3 cartas: ${best.cartas.map(nm).join(" + ")}.`;
+  const [b] = best.cartas, outras = ms.filter((x) => RES[b * 1024 + x] === best.r && tem([b, x])), copias = outras.reduce((t, x) => t + deck[x] - (x === b ? 1 : 0), 0);
+  return `Ajuda a fazer ${nm(best.r)} (${best.atk}) com 2 cartas: ${nm(b)} + ${outras.slice(0, 3).map(nm).join(" ou ")}${outras.length > 3 ? "…" : ""} (${copias} no deck).`;
+}
 function calcularTrocas() {
   let deck = { ...colecao.deck };
   if (somaQtd(deck) !== TAM_DECK) return null;
-  const disp = dispDoBau(), meta = metaEtapa();
-  const mexe = (c) => monstro(c) || c.tipo === "Equipamento";   // magias (Raigeki, campo…) ficam como estão
+  const disp = dispDoBau();
+  let forca = forcaDeck(deck), max = maxDoDeck(deck), valor = valorDeck(deck);
+  const meta = alvoTrocas(forca, max.atk), inicio = { forca, max };
   const daConta = (f, mx) => !!meta && f >= meta.alvo && mx >= meta.ameaca;
-  let forca = forcaDeck(deck), max = maxDoDeck(deck);
-  const inicio = { forca, max, ok: daConta(forca, max.atk) }, trocas = [];
-  for (let passo = 0; passo < 12; passo++) {
-    const ok = daConta(forca, max.atk);
-    // conta rápida em 360 mãos para achar as trocas promissoras…
-    const slots = slotsDe(deck), maos = maosSorteadas(slots.length, 360, 1), porSlot = slots.map(() => []);
-    maos.forEach((a, h) => a.forEach((i) => porSlot[i].push(h)));
-    const forcaH = (h) => forcaMao(maos[h].map((j) => slots[j])), val = maos.map((_, h) => forcaH(h));
-    const pool = [...disp].filter(([n, q]) => q > (deck[n] || 0) && mexe(CARTAS.get(n))).map(([n]) => n);
-    const cand = [], vistos = new Set();
-    slots.forEach((a, i) => {
-      if (vistos.has(a) || !mexe(CARTAS.get(a))) return; vistos.add(a);
-      const hs = porSlot[i], base = hs.reduce((t, h) => t + val[h], 0);
-      for (const b of pool) { if (b === a) continue; slots[i] = b; const t = hs.reduce((x, h) => x + forcaH(h), 0); slots[i] = a; cand.push({ a, b, est: (t - base) / maos.length }); }
-    });
-    cand.sort((x, y) => y.est - x.est);
-    // …e confirma as melhores na conta completa (2000 mãos), olhando também o monstro mais forte do deck
+  const minimo = meta ? GANHO_ALVO : GANHO_MIN;
+  let trocas = [], cartas = 0;
+  while (cartas < 12) {
+    // confirma as melhores na conta completa (2000 mãos); vale o ganho por carta trocada
     let melhor = null;
-    for (const c of cand.slice(0, 8)) {
-      const d = { ...deck }; if (--d[c.a] <= 0) delete d[c.a]; d[c.b] = (d[c.b] || 0) + 1;
-      const f = forcaDeck(d), mx = maxDoDeck(d), ganho = f - forca;
-      const vale = ok ? ganho >= GANHO_MIN || (mx.atk > max.atk && ganho >= 0)              // já dá conta: só troca que ganha bastante
-                      : ganho >= 15 || mx.atk > max.atk;   // ainda não: até um ganho pequeno ajuda a chegar lá
-      if (vale && (!melhor || ganho > melhor.ganho || (ganho === melhor.ganho && mx.atk > melhor.max.atk))) melhor = { ...c, d, forca: f, max: mx, ganho };
+    for (const c of candidatasTroca(deck, disp, forca, max.atk)) {
+      const d = aplicarTroca(deck, c.saem, c.entram), v = valorDeck(d), mx = maxDoDeck(d), ganho = (v - valor) / c.saem.length;
+      const vale = ganho >= minimo || (meta && max.atk < meta.ameaca && mx.atk > max.atk && ganho >= 0);
+      // nunca troca se o monstro mais forte que o deck consegue fazer ficar mais fraco
+      if (vale && mx.atk >= max.atk && (!melhor || ganho > melhor.ganho)) melhor = { ...c, d, v, max: mx, ganho };
     }
     if (!melhor) break;
-    if (!meta || ok) { if (melhor.ganho < GANHO_MIN && melhor.max.atk <= max.atk) break; }
-    trocas.push({ sai: melhor.a, entra: melhor.b, ganho: melhor.ganho, forca: melhor.forca, max: melhor.max, ok: daConta(melhor.forca, melhor.max.atk) });
-    deck = melhor.d; forca = melhor.forca; max = melhor.max;
-    if (!inicio.ok && trocas[trocas.length - 1].ok) break;   // chegou na meta com o mínimo de trocas
+    const f = forcaDeck(melhor.d);
+    trocas.push({ saem: melhor.saem, entram: melhor.entram, antes: forca, forca: f, max: melhor.max, maxAntes: max.atk, motivo: motivoTroca(melhor.d, melhor.entram), deck: melhor.d, ok: daConta(f, melhor.max.atk) });
+    cartas += melhor.saem.length; deck = melhor.d; forca = f; max = melhor.max; valor = melhor.v;
+    if (trocas[trocas.length - 1].ok) break;   // passou a vencer o adversário: para no menor número de trocas
   }
-  return { meta, inicio, trocas, deck, forca, max };
+  const chega = !!trocas[trocas.length - 1]?.ok;
+  if (meta && !chega) trocas = trocas.slice(0, 6);   // não chega lá: só as que mais ajudam
+  return { meta, inicio, trocas, chega, deck: trocas.length ? trocas[trocas.length - 1].deck : colecao.deck };
 }
 function planoPronto(lib, redesenhar) {
   const k = chaveFarm(lib);
@@ -2400,23 +2486,33 @@ function abasTroca(sug, nDeck) {
 }
 function htmlTrocas(T) {
   const nm = (n) => `<span class="tr-c">${mini(n, "m30")}<span>${ic(CARTAS.get(n))}${esc(CARTAS.get(n).nome)} <small class="num">${monstro(CARTAS.get(n)) ? CARTAS.get(n).atk : ""}</small></span></span>`;
-  const { meta, inicio, trocas } = T, fim = trocas[trocas.length - 1];
-  const chega = !inicio.ok && fim?.ok, nmMeta = meta ? esc(meta.nome) : "";
+  const { meta, inicio, trocas, chega } = T, qtd = trocas.reduce((t, x) => t + x.saem.length, 0);
+  const contra = meta ? esc(meta.nome) : "";
   let titulo, expl;
-  if (!meta) { titulo = "Trocas que valem a pena"; expl = `Marque a sua etapa na aba História (“Estou aqui”) para eu saber quanto o deck precisa. Por enquanto só mostro trocas que deixam a mão bem mais forte (+${GANHO_MIN} ou mais).`; }
-  else if (inicio.ok) { titulo = `🟢 Seu deck já dá conta de ${nmMeta}`; expl = trocas.length ? `Não precisa mexer. Se quiser, estas trocas deixam o deck bem mais forte (+${GANHO_MIN} ou mais cada uma):` : "Nenhuma troca com o seu baú vale a pena agora. Pode jogar com ele."; }
-  else if (chega) { titulo = `🔴 Seu deck ainda não dá conta de ${nmMeta}`; expl = `Com ${trocas.length === 1 ? "esta troca" : `estas ${trocas.length} trocas`}, passa a dar conta:`; }
-  else { titulo = `🔴 Seu deck ainda não dá conta de ${nmMeta}`; expl = trocas.length ? "Nem trocando com as cartas do baú chega lá: precisa farmar (veja a aba Farm). Estas trocas já ajudam:" : "Nenhuma carta do baú melhora o deck: precisa farmar (veja a aba Farm)."; }
+  if (!meta) {
+    titulo = "🟢 Seu deck dá conta de todos os adversários que faltam";
+    expl = trocas.length ? `Não precisa mexer. Se quiser, estas trocas deixam o deck bem mais forte:` : "Nenhuma troca com o seu baú vale a pena agora. Pode jogar com ele.";
+  } else {
+    titulo = meta.vence ? `🟡 Seu deck vence os próximos ${meta.vence === 1 ? "1 adversário" : meta.vence + " adversários"}, mas falta força contra ${contra}`
+      : `🔴 Seu deck ainda não dá conta de ${contra}`;
+    expl = chega ? `Com ${qtd === 1 ? "esta troca" : `estas ${qtd} trocas`}, passa a dar conta:`
+      : trocas.length ? "Nem trocando com as cartas do baú chega lá: precisa farmar (veja a aba Farm). Estas trocas já ajudam, mas sozinhas não bastam:"
+      : "Nenhuma carta do baú melhora o deck agora: precisa farmar (veja a aba Farm).";
+  }
   return `<div class="bloco"><span class="rot">Trocas no seu deck</span>
     <h3 style="margin:2px 0 0">${titulo}</h3>
-    ${meta ? `<p class="suave" style="margin:0;font-size:12.5px">Para dar conta: mão média de pelo menos <b>${meta.alvo}</b> e um monstro de <b>${meta.ameaca}</b> ou mais. Seu deck agora: mão média <b>${inicio.forca}</b>, monstro mais forte <b>${inicio.max.atk}</b> (${esc(nomeFusao(inicio.max))}).</p>`
+    ${meta ? `<p class="suave" style="margin:0;font-size:12.5px">Etapa ${meta.ordem}. Para dar conta: mão média <b>${meta.alvo}</b> e um monstro de <b>${meta.ameaca}</b> ou mais. Seu deck agora: <b>${inicio.forca}</b> e <b>${inicio.max.atk}</b>.</p>`
       : `<p class="suave" style="margin:0;font-size:12.5px">Seu deck agora: mão média <b>${inicio.forca}</b>, monstro mais forte <b>${inicio.max.atk}</b>.</p>`}
+    ${hist.atual === null ? `<p class="suave" style="margin:0;font-size:12.5px">Você não marcou sua etapa na aba História (“Estou aqui”): contei a partir do começo.</p>` : ""}
     <p style="margin:4px 0 0">${expl}</p>
     ${trocas.map((t, i) => `<div class="troca"><span class="tr-n">${i + 1}</span><div class="tr-corpo">
-        <div class="tr-l"><b class="bloq">Tira</b>${nm(t.sai)}</div><div class="tr-l"><b class="lib">Põe</b>${nm(t.entra)}</div>
-        <div class="suave" style="font-size:12.5px">Mão média ${t.forca} <span class="lib">(${t.ganho >= 0 ? "+" : ""}${t.ganho})</span>${t.max.atk > (i ? trocas[i - 1].max.atk : inicio.max.atk) ? ` · monstro mais forte passa a ${t.max.atk}` : ""}${!inicio.ok && t.ok ? " · 🟢 aqui já dá conta" : ""}</div></div></div>`).join("")}
-    ${trocas.length ? `<button class="btn ouro" id="col-aplicar-trocas" style="align-self:flex-start">✔ Fiz ${trocas.length === 1 ? "esta troca" : "estas trocas"} no jogo</button>
-      <p class="suave" style="margin:0;font-size:12.5px">A carta que entra às vezes tem ATK menor: ela vale pelas fusões que faz com o resto do deck. Fez só algumas trocas? Ajuste na aba Meu deck com − e +.</p>` : ""}</div>`;
+        ${t.saem.length > 1 ? `<b style="font-size:12.5px;color:var(--ouro-claro)">Faça as duas juntas</b>` : ""}
+        ${t.saem.map((n) => `<div class="tr-l"><b class="bloq">Tira</b>${nm(n)}</div>`).join("")}
+        ${t.entram.map((n) => `<div class="tr-l"><b class="lib">Põe</b>${nm(n)}</div>`).join("")}
+        ${t.motivo ? `<div style="font-size:13px">${esc(t.motivo)}</div>` : ""}
+        <div class="suave" style="font-size:12.5px">${t.forca > t.antes ? `Mão média ${t.antes} → ${t.forca}` : `Mão média ${t.forca}: gasta menos cartas para fazer os monstros fortes`}${t.max.atk > t.maxAntes ? ` · monstro mais forte passa a ${t.max.atk}` : ""}${t.ok ? " · 🟢 aqui já dá conta" : ""}</div></div></div>`).join("")}
+    ${trocas.length ? `<button class="btn ouro" id="col-aplicar-trocas" style="align-self:flex-start">✔ Fiz ${qtd === 1 ? "esta troca" : "estas trocas"} no jogo</button>
+      <p class="suave" style="margin:0;font-size:12.5px">Cada carta a mais que a fusão gasta conta contra: o melhor é pôr um monstro forte com poucas cartas. Fez só algumas trocas? Ajuste na aba Meu deck com − e +.</p>` : ""}</div>`;
 }
 function linhaCol(n, q, extra = "") {
   const c = CARTAS.get(n), noDeck = colecao.deck[n] || 0;
@@ -2459,7 +2555,7 @@ function desenharColecao() {
       ${lista.length ? `<button class="btn" id="col-enviar" style="align-self:flex-start">📤 Enviar minha lista (texto)</button>` : ""}
       ${lista.length ? `<button class="btn" id="col-limpar" style="align-self:flex-start">🗑 Apagar ${onde === "bau" ? "o baú" : "o deck"}</button>` : ""}`;
   } else {
-    if (!nBau) corpo = `<div class="vazio">Primeiro coloque no baú as cartas que você tem (pela câmera ou pela busca). Aí eu monto os melhores decks com elas.</div>`;
+    if (!nBau) corpo = `<div class="vazio">Primeiro coloque no baú as cartas que você tem (pela câmera ou pela busca). Aí eu digo que cartas trocar.</div>`;
     else {
       const sugs = sugerirDecks(), atual = nDeck ? resumoDeck(colecao.deck) : null;
       const k = Math.min(col.sug, sugs.length - 1), s = sugs[k], r = s.resumo;
@@ -2492,7 +2588,7 @@ function desenharColecao() {
   }
   v.innerHTML = `
     <div class="seletor tres" role="group" aria-label="Minhas cartas">
-      ${[["bau", `Baú <span class="qtd">${nBau - nDeck}</span>`], ["deck", `Meu deck <span class="qtd">${nDeck}</span>`], ["sug", "Melhores decks"]].map(([k, t]) => `<button data-col-sub="${k}" aria-pressed="${col.sub === k}">${t}</button>`).join("")}
+      ${[["bau", `Baú <span class="qtd">${nBau - nDeck}</span>`], ["deck", `Meu deck <span class="qtd">${nDeck}</span>`], ["sug", "Melhor troca"]].map(([k, t]) => `<button data-col-sub="${k}" aria-pressed="${col.sub === k}">${t}</button>`).join("")}
     </div>${corpo}`;
   if ($("#col-busca")) $("#col-busca").value = col.busca;
   desenharAchadas();
@@ -3031,7 +3127,7 @@ async function abrirLeitorBau(modo = "tudo") {
       <input id="lb-topo" type="number" inputmode="numeric" min="0" max="9999" placeholder="?" style="width:84px;font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--borda);background:var(--superficie-2);color:var(--texto)"></label>
       <div id="lb-tot" style="font-size:14px"></div><div id="lb-ultimas" class="suave">—</div></div>
     ${modo === "novas" ? `<p class="cam-dica">No jogo, abra o baú (CHEST) e ordene pelas <b>novas</b> (elas ficam no começo, com "New!"). Confira o número do CHEST acima (corrija se estiver errado) e desça a lista devagar até eu avisar que achei todas. Depois toque em <b>Revisar</b>.</p>` : ""}
-    <p class="cam-dica" ${modo === "novas" ? 'style="display:none"' : ""}>No jogo, abra o baú (CHEST) e vá descendo a lista do começo ao fim, sem pressa. Não precisa mirar: deixe a TV inteira aparecendo. No fim da lista, espere uns segundos parado. Depois toque em <b>Revisar</b> para conferir. <span style="opacity:.6">(versão 45)</span></p>
+    <p class="cam-dica" ${modo === "novas" ? 'style="display:none"' : ""}>No jogo, abra o baú (CHEST) e vá descendo a lista do começo ao fim, sem pressa. Não precisa mirar: deixe a TV inteira aparecendo. No fim da lista, espere uns segundos parado. Depois toque em <b>Revisar</b> para conferir. <span style="opacity:.6">(versão 46)</span></p>
     <div class="cam-acoes"><button id="lb-recomecar">Recomeçar</button><button class="principal" id="lb-revisar" disabled>Revisar e salvar</button></div>`;
   document.body.append(el);
   document.body.classList.add("sem-rolagem");
@@ -3250,7 +3346,7 @@ document.addEventListener("click", (e) => {
   else if (t.id === "col-ver-ideal") { col.verIdeal = !col.verIdeal; desenharColecao(); }
   else if (t.id === "col-aplicar-trocas") {
     const T = cacheTrocas?.k === chaveTrocas() ? cacheTrocas.v : null; if (!T) return;
-    colecao.deck = { ...T.deck }; salvarCol(); desenharColecao(); avisar(`Deck atualizado com ${T.trocas.length} troca(s).`);
+    colecao.deck = { ...T.deck }; salvarCol(); desenharColecao(); avisar(`Deck atualizado com ${T.trocas.reduce((t, x) => t + x.saem.length, 0)} troca(s).`);
   }
   else if (t.id === "col-usar-sug") {
     const sg = sugerirDecks(), s = sg[Math.min(col.sug, sg.length - 1)];
